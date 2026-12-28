@@ -119,6 +119,27 @@ double CudaCalcForcesAndEnergyKernel::finishComputation(ContextImpl& context, bo
 }
 
 void CudaUpdateStateDataKernel::initialize(const System& system) {
+    cu.setAsCurrent();
+    int numParticles = system.getNumParticles();
+    if (numParticles > 0) {
+        int elementSize = cu.getUseDoublePrecision() ? sizeof(double) : sizeof(float);
+        posUploadBuffer.initialize(cu, 3*numParticles, elementSize, "posUploadBuffer");
+    }
+    const char* source =
+        "extern \"C\" __global__ void copyPositionsToPosq(const real* __restrict__ posBuffer, real4* __restrict__ posq, int numParticles, int paddedNumAtoms) {\n"
+        "    for (int i = blockDim.x*blockIdx.x+threadIdx.x; i < paddedNumAtoms; i += blockDim.x*gridDim.x) {\n"
+        "        if (i < numParticles) {\n"
+        "            posq[i].x = posBuffer[3*i];\n"
+        "            posq[i].y = posBuffer[3*i+1];\n"
+        "            posq[i].z = posBuffer[3*i+2];\n"
+        "        }\n"
+        "        else {\n"
+        "            posq[i] = make_real4(0, 0, 0, 0);\n"
+        "        }\n"
+        "    }\n"
+        "}\n";
+    CUmodule module = cu.createModule(source);
+    copyPositionsKernel = cu.getKernel(module, "copyPositionsToPosq");
 }
 
 double CudaUpdateStateDataKernel::getTime(const ContextImpl& context) const {
@@ -196,33 +217,30 @@ void CudaUpdateStateDataKernel::setPositions(ContextImpl& context, const vector<
     cu.setAsCurrent();
     const vector<int>& order = cu.getAtomIndex();
     int numParticles = context.getSystem().getNumParticles();
-    if (cu.getUseDoublePrecision()) {
-        double4* posq = (double4*) cu.getPinnedBuffer();
-        cu.getPosq().download(posq);
-        for (int i = 0; i < numParticles; ++i) {
-            double4& pos = posq[i];
-            const Vec3& p = positions[order[i]];
-            pos.x = p[0];
-            pos.y = p[1];
-            pos.z = p[2];
+    if (numParticles > 0) {
+        if (cu.getUseDoublePrecision()) {
+            double* posBuffer = (double*) cu.getPinnedBuffer();
+            for (int i = 0; i < numParticles; ++i) {
+                const Vec3& p = positions[order[i]];
+                posBuffer[3*i]   = p[0];
+                posBuffer[3*i+1] = p[1];
+                posBuffer[3*i+2] = p[2];
+            }
+            posUploadBuffer.upload(posBuffer, true);
         }
-        for (int i = numParticles; i < cu.getPaddedNumAtoms(); i++)
-            posq[i] = make_double4(0.0, 0.0, 0.0, 0.0);
-        cu.getPosq().upload(posq);
-    }
-    else {
-        float4* posq = (float4*) cu.getPinnedBuffer();
-        cu.getPosq().download(posq);
-        for (int i = 0; i < numParticles; ++i) {
-            float4& pos = posq[i];
-            const Vec3& p = positions[order[i]];
-            pos.x = (float) p[0];
-            pos.y = (float) p[1];
-            pos.z = (float) p[2];
+        else {
+            float* posBuffer = (float*) cu.getPinnedBuffer();
+            for (int i = 0; i < numParticles; ++i) {
+                const Vec3& p = positions[order[i]];
+                posBuffer[3*i]   = (float) p[0];
+                posBuffer[3*i+1] = (float) p[1];
+                posBuffer[3*i+2] = (float) p[2];
+            }
+            posUploadBuffer.upload(posBuffer, true);
         }
-        for (int i = numParticles; i < cu.getPaddedNumAtoms(); i++)
-            posq[i] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-        cu.getPosq().upload(posq);
+        int paddedNumAtoms = cu.getPaddedNumAtoms();
+        void* args[] = {&posUploadBuffer.getDevicePointer(), &cu.getPosq().getDevicePointer(), &numParticles, &paddedNumAtoms};
+        cu.executeKernel(copyPositionsKernel, args, paddedNumAtoms);
     }
     if (cu.getUseMixedPrecision()) {
         float4* posCorrection = (float4*) cu.getPinnedBuffer();

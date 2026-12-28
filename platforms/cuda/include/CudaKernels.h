@@ -114,7 +114,7 @@ private:
  */
 class CudaUpdateStateDataKernel : public UpdateStateDataKernel {
 public:
-    CudaUpdateStateDataKernel(std::string name, const Platform& platform, CudaContext& cu) : UpdateStateDataKernel(name, platform), cu(cu) {
+    CudaUpdateStateDataKernel(std::string name, const Platform& platform, CudaContext& cu) : UpdateStateDataKernel(name, platform), cu(cu), copyPositionsKernel(NULL) {
     }
     /**
      * Initialize the kernel.
@@ -286,6 +286,8 @@ public:
     void loadCheckpoint(ContextImpl& context, std::istream& stream);
 private:
     CudaContext& cu;
+    CudaArray posUploadBuffer;
+    CUfunction copyPositionsKernel;
 };
 
 /**
